@@ -15,7 +15,12 @@ let supabaseClient, currentUser, currentProfile, currentRole = 'user';
 let currentRows = [], autoSaveTimer = null, sessionStarting = false, recoveryMode = false;
 let calendarEditingIndex = -1, loadedMonth = null, adminDirectory = [];
 
-const monthKey = () => $('month')?.value || new Date().toISOString().slice(0, 7);
+// Use the browser's local calendar month (not UTC) so every user opens the current month.
+const currentMonthKey = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
+const monthKey = () => $('month')?.value || currentMonthKey();
 const dateKey = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 const isAdminPage = document.body.dataset.page === 'admin';
 
@@ -232,13 +237,14 @@ async function startSession(user) {
     if (isAdminPage) {
       $('admin-page-title').textContent = 'Admin Settings';
       $('admin-page-user').textContent = `Signed in as ${fullName}`;
-      $('admin-month').value = new Date().toISOString().slice(0, 7);
+      $('admin-month').value = currentMonthKey();
       $('admin-view-month').value = $('admin-month').value;
       $('app-panel')?.classList.add('hidden');
       $('admin-page-panel')?.classList.remove('hidden');
       await loadUsers();
     } else {
-      $('month').value = $('month').value || new Date().toISOString().slice(0, 7);
+      // Always start each signed-in user's timesheet on the current month.
+      $('month').value = currentMonthKey();
       await loadMonth();
     }
   } finally {
