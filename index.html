@@ -47,18 +47,19 @@
       <div class="stat"><small>HOLIDAYS</small><strong id="holiday-count">0</strong><span id="holiday-dates" class="stat-detail">No holidays</span></div>
       <div class="stat"><small>WORKING DAYS</small><strong id="working-days">0 / 30</strong><span class="stat-note">Excludes weekends and holidays</span></div>
       <div class="stat"><small>LEAVES TAKEN</small><strong id="leave-count">0</strong><span id="leave-types" class="stat-detail">No leaves</span></div>
+      <div class="stat"><small>WFO DAYS (ACTUAL / REQUIRED)</small><strong id="wfo-days">0 / 12</strong><span id="wfo-note" class="stat-note">Required: 12 − leaves − holidays</span></div>
     </div>
     <div class="panel">
       <div class="section-heading">
-        <div><h2>Daily entries</h2><p class="muted">Weekends and public holidays are automatic. Personal, emergency and paternity leave can be selected on working days.</p></div>
+        <div><h2>Daily entries</h2><p class="muted">Weekends and public holidays are automatic. Personal, emergency and paternity leave can be selected on working days. Work mode (WFO / WFH / NA) is NA automatically on weekends, holidays and leave days.</p></div>
         <div class="actions"><button id="save-all">Save changes</button><button id="export-own" class="secondary">Download Excel</button></div>
       </div>
-      <div id="table-view" class="table-wrap"><table class="timesheet-table"><thead><tr><th>Date</th><th>Day</th><th>Type</th><th>Task</th><th>Hours</th></tr></thead><tbody id="entries"></tbody></table></div>
+      <div id="table-view" class="table-wrap"><table class="timesheet-table"><thead><tr><th>Date</th><th>Day</th><th>Type</th><th>Work Mode</th><th>Task</th><th>Hours</th></tr></thead><tbody id="entries"></tbody></table></div>
       <div id="calendar-view" class="hidden"><div class="calendar-weekdays"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div><div id="calendar-grid" class="calendar-grid"></div><p class="muted calendar-help">Select a date to edit its task, hours, or leave type.</p></div>
       <p id="save-message" class="message" aria-live="polite"></p>
     </div>
   </section>
-  <dialog id="day-editor" class="day-dialog"><form method="dialog"><div class="dialog-heading"><h2 id="day-editor-title">Edit day</h2><button type="submit" class="secondary icon-button" aria-label="Close">×</button></div><p id="day-editor-kind" class="muted"></p><label id="day-editor-status-wrap">Day type<select id="day-editor-status"><option>Working</option><option>Personal leave</option><option>Emergency leave</option><option>Paternity leave</option></select></label><label>Task<input id="day-editor-task" maxlength="1000"></label><label>Hours<input id="day-editor-hours" type="number" min="0" max="24" step="0.25"></label><div class="dialog-actions"><button type="button" id="day-editor-apply">Apply changes</button><button type="submit" class="secondary">Cancel</button></div></form></dialog>
+  <dialog id="day-editor" class="day-dialog"><form method="dialog"><div class="dialog-heading"><h2 id="day-editor-title">Edit day</h2><button type="submit" class="secondary icon-button" aria-label="Close">×</button></div><p id="day-editor-kind" class="muted"></p><label id="day-editor-status-wrap">Day type<select id="day-editor-status"><option>Working</option><option>Personal leave</option><option>Emergency leave</option><option>Paternity leave</option></select></label><label id="day-editor-mode-wrap">Work mode<select id="day-editor-mode"><option>WFO</option><option>WFH</option><option>NA</option></select></label><label>Task<input id="day-editor-task" maxlength="1000"></label><label>Hours<input id="day-editor-hours" type="number" min="0" max="24" step="0.25"></label><div class="dialog-actions"><button type="button" id="day-editor-apply">Apply changes</button><button type="submit" class="secondary">Cancel</button></div></form></dialog>
 </main>
 <footer>Javed Timesheet · Secure access through Supabase authentication and database policies.</footer>
 <script src="app.js"></script>

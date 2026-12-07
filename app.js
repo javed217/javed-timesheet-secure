@@ -10,6 +10,11 @@ const HOLIDAYS = {
   '2026-12-25': 'Christmas'
 };
 
+const WFO_REQUIRED_DAYS = 12;
+const LEAVE_TYPES = ['Personal leave', 'Emergency leave', 'Paternity leave'];
+const WORK_MODES = ['WFO', 'WFH', 'NA'];
+const DEFAULT_WORK_MODE = 'WFH';
+
 const $ = (id) => document.getElementById(id);
 let supabaseClient, currentUser, currentProfile, currentRole = 'user';
 let currentRows = [], autoSaveTimer = null, sessionStarting = false, recoveryMode = false;
@@ -29,6 +34,18 @@ function dayType(date) {
   if (weekday === 0 || weekday === 6) return 'Weekend';
   if (HOLIDAYS[date]) return 'Holiday';
   return 'Working';
+}
+// A day is "workable" only if it is a normal weekday and not a leave day.
+function isLeaveRow(row) {
+  return row.day_type === 'Working' && LEAVE_TYPES.includes(row.day_status);
+}
+function isWorkableRow(row) {
+  return row.day_type === 'Working' && !isLeaveRow(row);
+}
+// Weekends, holidays and leave days are always NA. Workable days use the saved choice (default WFH).
+function effectiveMode(row) {
+  if (!isWorkableRow(row)) return 'NA';
+  return WORK_MODES.includes(row.work_mode) ? row.work_mode : DEFAULT_WORK_MODE;
 }
 function rowClass(type) {
   if (type === 'Weekend') return 'weekend';
@@ -113,6 +130,11 @@ async function init() {
   });
   $('view-mode')?.addEventListener('change', renderView);
   $('day-editor-apply')?.addEventListener('click', applyDayEditor);
+  $('day-editor-status')?.addEventListener('change', () => {
+    const leave = LEAVE_TYPES.includes($('day-editor-status').value);
+    $('day-editor-mode-wrap').classList.toggle('hidden', leave);
+    if (!leave && $('day-editor-mode').value === 'NA') $('day-editor-mode').value = DEFAULT_WORK_MODE;
+  });
   $('save-all')?.addEventListener('click', saveRows);
   $('export-own')?.addEventListener('click', exportOwn);
   $('invite-form')?.addEventListener('submit', inviteUser);
@@ -262,6 +284,7 @@ function buildDates(month) {
       day_name: new Date(`${date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'short' }),
       day_type: dayTypeValue,
       day_status: 'Working',
+      work_mode: DEFAULT_WORK_MODE,
       task: '',
       hours: 0
     };
@@ -271,7 +294,7 @@ async function loadMonth() {
   if (!currentUser || !$('month')) return;
   const dates = buildDates(monthKey());
   const { data, error } = await supabaseClient.from('timesheets')
-    .select('id,user_id,work_date,task,hours,day_status')
+    .select('id,user_id,work_date,task,hours,day_status,work_mode')
     .eq('user_id', currentUser.id)
     .gte('work_date', dates[0].work_date)
     .lte('work_date', dates[dates.length - 1].work_date)
@@ -283,13 +306,15 @@ async function loadMonth() {
   const saved = new Map((data || []).map(row => [row.work_date, row]));
   currentRows = dates.map(dateRow => {
     const existing = saved.get(dateRow.work_date);
-    return {
+    const merged = {
       ...dateRow,
       ...(existing || {}),
       day_status: dateRow.day_type === 'Working' && ['Personal leave', 'Emergency leave', 'Paternity leave'].includes(existing?.day_status) ? existing.day_status : 'Working',
       task: existing ? (existing.task || '') : dateRow.task,
       hours: existing?.hours ?? 0
     };
+    merged.work_mode = effectiveMode(merged);
+    return merged;
   });
   loadedMonth = monthKey();
   renderRows();
@@ -315,7 +340,11 @@ function renderRows() {
       status.value = row.day_status;
       status.addEventListener('change', () => {
         currentRows[index].day_status = status.value;
+        // Leave days become NA; returning to Working restores the default mode.
+        currentRows[index].work_mode = isLeaveRow(currentRows[index]) ? 'NA' : DEFAULT_WORK_MODE;
         tr.className = rowClass(status.value);
+        modeSelect.value = currentRows[index].work_mode;
+        modeSelect.disabled = !isWorkableRow(currentRows[index]);
         updateKPIs();
         scheduleAutoSave();
       });
@@ -323,6 +352,19 @@ function renderRows() {
     } else {
       typeCell.textContent = displayType(row);
     }
+
+    const modeCell = document.createElement('td');
+    const modeSelect = document.createElement('select');
+    modeSelect.setAttribute('aria-label', `Work mode for ${row.work_date}`);
+    for (const value of WORK_MODES) modeSelect.add(new Option(value, value));
+    modeSelect.value = effectiveMode(row);
+    modeSelect.disabled = !isWorkableRow(row);
+    modeSelect.addEventListener('change', () => {
+      currentRows[index].work_mode = modeSelect.value;
+      updateKPIs();
+      scheduleAutoSave();
+    });
+    modeCell.append(modeSelect);
 
     const taskCell = document.createElement('td');
     const taskInput = document.createElement('input');
@@ -349,7 +391,7 @@ function renderRows() {
       scheduleAutoSave();
     });
     hoursCell.append(hoursInput);
-    tr.append(dateCell, dayCell, typeCell, taskCell, hoursCell);
+    tr.append(dateCell, dayCell, typeCell, modeCell, taskCell, hoursCell);
     body.append(tr);
   });
   updateKPIs();
@@ -374,6 +416,14 @@ function updateKPIs() {
   }).join(', ') || 'No holidays';
   $('working-days').textContent = `${workingDays} / ${totalDays}`;
   $('leave-count').textContent = String(leaveDays);
+  // WFO KPI: required = 12 minus leave days minus holidays (never below 0);
+  // actual = days marked WFO (weekends, holidays and leave days are always NA).
+  const wfoRequired = Math.max(0, WFO_REQUIRED_DAYS - leaveDays - holidays.length);
+  const wfoActual = currentRows.filter(row => effectiveMode(row) === 'WFO').length;
+  if ($('wfo-days')) {
+    $('wfo-days').textContent = `${wfoActual} / ${wfoRequired}`;
+    $('wfo-note').textContent = `Required: ${WFO_REQUIRED_DAYS} − ${leaveDays} leave − ${holidays.length} holiday`;
+  }
   const leaveCategories = ['Personal leave', 'Emergency leave', 'Paternity leave'];
   $('leave-types').textContent = leaveCategories.map(type => {
     const dates = currentRows.filter(row => row.day_type === 'Working' && row.day_status === type).map(row => Number(row.work_date.slice(-2)));
@@ -397,7 +447,8 @@ async function saveRows({ reload = true } = {}) {
     work_date: row.work_date,
     task: (row.task || '').trim(),
     hours: row.hours === '' || row.hours == null ? 0 : Number(row.hours),
-    day_status: row.day_type === 'Working' ? row.day_status : 'Working'
+    day_status: row.day_type === 'Working' ? row.day_status : 'Working',
+    work_mode: effectiveMode(row)
   }));
   if (payload.some(row => (!Number.isFinite(row.hours) || row.hours < 0 || row.hours > 24))) {
     say('save-message', 'Hours must be between 0 and 24.');
@@ -700,7 +751,7 @@ function renderCalendar() {
     date.textContent = String(Number(row.work_date.slice(-2)));
     const code = document.createElement('span');
     code.className = 'calendar-code';
-    code.textContent = row.day_type === 'Weekend' ? 'WE' : row.day_type === 'Holiday' ? 'H' : row.day_status === 'Personal leave' ? 'PL' : row.day_status === 'Emergency leave' ? 'EL' : row.day_status === 'Paternity leave' ? 'PT' : '';
+    code.textContent = row.day_type === 'Weekend' ? 'WE' : row.day_type === 'Holiday' ? 'H' : row.day_status === 'Personal leave' ? 'PL' : row.day_status === 'Emergency leave' ? 'EL' : row.day_status === 'Paternity leave' ? 'PT' : effectiveMode(row);
     const hours = document.createElement('span');
     hours.className = 'calendar-hours';
     hours.textContent = `${Number(row.hours) || 0}h`;
@@ -718,6 +769,8 @@ function openDayEditor(index) {
   $('day-editor-kind').textContent = displayType(row);
   $('day-editor-status-wrap').classList.toggle('hidden', row.day_type !== 'Working');
   $('day-editor-status').value = row.day_status;
+  $('day-editor-mode-wrap').classList.toggle('hidden', !isWorkableRow(row));
+  $('day-editor-mode').value = effectiveMode(row);
   $('day-editor-task').value = row.task || '';
   $('day-editor-hours').value = String(row.hours ?? 0);
   $('day-editor').showModal();
@@ -734,7 +787,13 @@ function applyDayEditor() {
   const row = currentRows[calendarEditingIndex];
   row.task = $('day-editor-task').value;
   row.hours = hours;
-  if (row.day_type === 'Working') row.day_status = $('day-editor-status').value;
+  if (row.day_type === 'Working') {
+    const previousStatus = row.day_status;
+    row.day_status = $('day-editor-status').value;
+    if (isLeaveRow(row)) row.work_mode = 'NA';
+    else if (LEAVE_TYPES.includes(previousStatus)) row.work_mode = $('day-editor-mode').value === 'NA' ? DEFAULT_WORK_MODE : $('day-editor-mode').value;
+    else row.work_mode = $('day-editor-mode').value;
+  }
   $('day-editor').close();
   renderRows();
   scheduleAutoSave();
@@ -766,7 +825,11 @@ async function viewUserTimesheet() {
   }
   const user = data.users.find(user => user.id === userId);
   const rowsByDate = new Map((data.rows || []).filter(row => row.user_id === userId).map(row => [row.work_date, row]));
-  const rows = buildDates(month).map(row => ({ ...row, ...(rowsByDate.get(row.work_date) || {}) }));
+  const rows = buildDates(month).map(row => {
+    const merged = { ...row, ...(rowsByDate.get(row.work_date) || {}) };
+    merged.work_mode = effectiveMode(merged);
+    return merged;
+  });
   $('admin-view-name').textContent = user.full_name;
   $('admin-view-total').textContent = `Total: ${formatHours(rows.reduce((sum, row) => sum + (Number(row.hours) || 0), 0))} hours`;
   const tbody = $('admin-view-entries');
@@ -774,7 +837,7 @@ async function viewUserTimesheet() {
   for (const row of rows) {
     const tr = document.createElement('tr');
     tr.className = rowClass(row.day_type === 'Working' ? row.day_status : row.day_type);
-    const fields = [new Date(`${row.work_date}T12:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), row.day_name, displayType(row), row.task || '', String(row.hours ?? 0)];
+    const fields = [new Date(`${row.work_date}T12:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), row.day_name, displayType(row), row.work_mode, row.task || '', String(row.hours ?? 0)];
     for (const field of fields) { const td = document.createElement('td'); td.textContent = field; tr.append(td); }
     tbody.append(tr);
   }
