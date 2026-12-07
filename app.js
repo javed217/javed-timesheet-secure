@@ -12,8 +12,8 @@ const HOLIDAYS = {
 
 const WFO_REQUIRED_DAYS = 12;
 const LEAVE_TYPES = ['Personal leave', 'Emergency leave', 'Paternity leave'];
-const WORK_MODES = ['WFO', 'WFH', 'NA'];
-const DEFAULT_WORK_MODE = 'WFH';
+const SELECTABLE_MODES = ['WFO', 'WFH'];
+const DEFAULT_WORK_MODE = ''; // blank until the user chooses
 
 const $ = (id) => document.getElementById(id);
 let supabaseClient, currentUser, currentProfile, currentRole = 'user';
@@ -42,10 +42,22 @@ function isLeaveRow(row) {
 function isWorkableRow(row) {
   return row.day_type === 'Working' && !isLeaveRow(row);
 }
-// Weekends, holidays and leave days are always NA. Workable days use the saved choice (default WFH).
+// Weekends, holidays and leave days are always NA. Workable days are blank until the user picks WFO or WFH.
 function effectiveMode(row) {
   if (!isWorkableRow(row)) return 'NA';
-  return WORK_MODES.includes(row.work_mode) ? row.work_mode : DEFAULT_WORK_MODE;
+  return SELECTABLE_MODES.includes(row.work_mode) ? row.work_mode : DEFAULT_WORK_MODE;
+}
+function populateModeSelect(select, row) {
+  select.replaceChildren();
+  if (isWorkableRow(row)) {
+    select.add(new Option('Select', ''));
+    for (const value of SELECTABLE_MODES) select.add(new Option(value, value));
+    select.disabled = false;
+  } else {
+    select.add(new Option('NA', 'NA'));
+    select.disabled = true;
+  }
+  select.value = effectiveMode(row);
 }
 function rowClass(type) {
   if (type === 'Weekend') return 'weekend';
@@ -133,7 +145,7 @@ async function init() {
   $('day-editor-status')?.addEventListener('change', () => {
     const leave = LEAVE_TYPES.includes($('day-editor-status').value);
     $('day-editor-mode-wrap').classList.toggle('hidden', leave);
-    if (!leave && $('day-editor-mode').value === 'NA') $('day-editor-mode').value = DEFAULT_WORK_MODE;
+    if (!leave) $('day-editor-mode').value = '';
   });
   $('save-all')?.addEventListener('click', saveRows);
   $('export-own')?.addEventListener('click', exportOwn);
@@ -343,8 +355,7 @@ function renderRows() {
         // Leave days become NA; returning to Working restores the default mode.
         currentRows[index].work_mode = isLeaveRow(currentRows[index]) ? 'NA' : DEFAULT_WORK_MODE;
         tr.className = rowClass(status.value);
-        modeSelect.value = currentRows[index].work_mode;
-        modeSelect.disabled = !isWorkableRow(currentRows[index]);
+        populateModeSelect(modeSelect, currentRows[index]);
         updateKPIs();
         scheduleAutoSave();
       });
@@ -356,9 +367,7 @@ function renderRows() {
     const modeCell = document.createElement('td');
     const modeSelect = document.createElement('select');
     modeSelect.setAttribute('aria-label', `Work mode for ${row.work_date}`);
-    for (const value of WORK_MODES) modeSelect.add(new Option(value, value));
-    modeSelect.value = effectiveMode(row);
-    modeSelect.disabled = !isWorkableRow(row);
+    populateModeSelect(modeSelect, row);
     modeSelect.addEventListener('change', () => {
       currentRows[index].work_mode = modeSelect.value;
       updateKPIs();
@@ -788,11 +797,8 @@ function applyDayEditor() {
   row.task = $('day-editor-task').value;
   row.hours = hours;
   if (row.day_type === 'Working') {
-    const previousStatus = row.day_status;
     row.day_status = $('day-editor-status').value;
-    if (isLeaveRow(row)) row.work_mode = 'NA';
-    else if (LEAVE_TYPES.includes(previousStatus)) row.work_mode = $('day-editor-mode').value === 'NA' ? DEFAULT_WORK_MODE : $('day-editor-mode').value;
-    else row.work_mode = $('day-editor-mode').value;
+    row.work_mode = isLeaveRow(row) ? 'NA' : ($('day-editor-mode').value || DEFAULT_WORK_MODE);
   }
   $('day-editor').close();
   renderRows();
@@ -837,7 +843,7 @@ async function viewUserTimesheet() {
   for (const row of rows) {
     const tr = document.createElement('tr');
     tr.className = rowClass(row.day_type === 'Working' ? row.day_status : row.day_type);
-    const fields = [new Date(`${row.work_date}T12:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), row.day_name, displayType(row), row.work_mode, row.task || '', String(row.hours ?? 0)];
+    const fields = [new Date(`${row.work_date}T12:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), row.day_name, displayType(row), row.work_mode || '—', row.task || '', String(row.hours ?? 0)];
     for (const field of fields) { const td = document.createElement('td'); td.textContent = field; tr.append(td); }
     tbody.append(tr);
   }
