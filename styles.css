@@ -33,3 +33,7 @@ button.danger:disabled {
 }
 
 .timesheet-table td select:disabled{background:#f1f4f8;color:#63758c;opacity:1;cursor:not-allowed}
+
+/* Holiday import in Admin Settings. */
+.admin-grid .holiday-card{display:grid;gap:13px;align-content:start;background:#f6f8fb;border:1px solid #e0e7ef;border-radius:12px;padding:16px}
+.holiday-table{max-height:320px;margin-top:12px}

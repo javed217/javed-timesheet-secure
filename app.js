@@ -3,6 +3,8 @@
 const SUPABASE_URL = 'https://rafwarhtybmljuflcaex.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_8sHgcVY8jFdrRfRreNJJHw_yDo7rR_2';
 
+// Holidays are managed in Admin Settings (public.holidays table). This built-in list is
+// used only if that table cannot be read, e.g. before its migration has been run.
 const HOLIDAYS = {
   '2026-11-08': 'Diwali Laxmi Pujan',
   '2026-11-10': 'Diwali-Balipratipada',
@@ -11,13 +13,16 @@ const HOLIDAYS = {
 };
 
 const WFO_REQUIRED_DAYS = 12;
+// HR cycle for the WFO KPI: the 26th of the previous month to the 25th of the selected month.
+const CYCLE_START_DAY = 26;
+const CYCLE_END_DAY = CYCLE_START_DAY - 1;
 const LEAVE_TYPES = ['Personal leave', 'Emergency leave', 'Paternity leave'];
 const SELECTABLE_MODES = ['WFO', 'WFH'];
 const DEFAULT_WORK_MODE = ''; // blank until the user chooses
 
 const $ = (id) => document.getElementById(id);
 let supabaseClient, currentUser, currentProfile, currentRole = 'user';
-let currentRows = [], autoSaveTimer = null, sessionStarting = false, recoveryMode = false;
+let currentRows = [], previousCycleRows = [], autoSaveTimer = null, sessionStarting = false, recoveryMode = false;
 let calendarEditingIndex = -1, loadedMonth = null, adminDirectory = [];
 
 // Use the browser's local calendar month (not UTC) so every user opens the current month.
@@ -160,6 +165,9 @@ async function init() {
   $('admin-view-load')?.addEventListener('click', viewUserTimesheet);
   $('admin-view-user')?.addEventListener('change', () => say('admin-view-message', ''));
   $('refresh-users')?.addEventListener('click', loadUsers);
+  $('holiday-template')?.addEventListener('click', downloadHolidayTemplate);
+  $('holiday-form')?.addEventListener('submit', importHolidays);
+  $('holiday-year')?.addEventListener('input', () => { say('holiday-message', ''); renderHolidayList(); });
 
   supabaseClient.auth.onAuthStateChange((event, session) => {
     if (event === 'PASSWORD_RECOVERY') {
@@ -256,6 +264,7 @@ async function startSession(user) {
       return;
     }
     currentRole = roleData || 'user';
+    const holidayError = await loadHolidays();
     setSignedIn(true);
 
     if (isAdminPage && currentRole !== 'admin') {
@@ -275,11 +284,15 @@ async function startSession(user) {
       $('admin-view-month').value = $('admin-month').value;
       $('app-panel')?.classList.add('hidden');
       $('admin-page-panel')?.classList.remove('hidden');
+      $('holiday-year').value = new Date().getFullYear();
+      renderHolidayList();
+      if (holidayError) say('holiday-message', `Could not load holidays: ${holidayError.message}. Run the holidays migration in Supabase.`);
       await loadUsers();
     } else {
       // Always start each signed-in user's timesheet on the current month.
       $('month').value = currentMonthKey();
       await loadMonth();
+      if (holidayError) say('save-message', 'Could not load the holiday list; showing the built-in 2026 holidays.');
     }
   } finally {
     sessionStarting = false;
@@ -302,32 +315,46 @@ function buildDates(month) {
     };
   });
 }
+function previousMonthKey(month) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  return monthNumber === 1 ? `${year - 1}-12` : `${year}-${String(monthNumber - 1).padStart(2, '0')}`;
+}
+function mergeRow(dateRow, existing) {
+  const merged = {
+    ...dateRow,
+    ...(existing || {}),
+    day_status: dateRow.day_type === 'Working' && LEAVE_TYPES.includes(existing?.day_status) ? existing.day_status : 'Working',
+    task: existing ? (existing.task || '') : dateRow.task,
+    hours: existing?.hours ?? 0
+  };
+  merged.work_mode = effectiveMode(merged);
+  return merged;
+}
+// Days counted for WFO: the end of the previous month plus this month up to the 25th.
+function cycleRows() {
+  return [...previousCycleRows, ...currentRows.filter(row => Number(row.work_date.slice(-2)) <= CYCLE_END_DAY)];
+}
 async function loadMonth() {
   if (!currentUser || !$('month')) return;
-  const dates = buildDates(monthKey());
+  const month = monthKey();
+  const dates = buildDates(month);
+  const previousDates = buildDates(previousMonthKey(month))
+    .filter(row => Number(row.work_date.slice(-2)) >= CYCLE_START_DAY);
   const { data, error } = await supabaseClient.from('timesheets')
     .select('id,user_id,work_date,task,hours,day_status,work_mode')
     .eq('user_id', currentUser.id)
-    .gte('work_date', dates[0].work_date)
+    .gte('work_date', previousDates[0].work_date)
     .lte('work_date', dates[dates.length - 1].work_date)
     .order('work_date');
   if (error) {
     say('save-message', `Could not load timesheet: ${error.message}`);
     return;
   }
+  // Ignore a slow response if another month was selected in the meantime.
+  if (month !== monthKey()) return;
   const saved = new Map((data || []).map(row => [row.work_date, row]));
-  currentRows = dates.map(dateRow => {
-    const existing = saved.get(dateRow.work_date);
-    const merged = {
-      ...dateRow,
-      ...(existing || {}),
-      day_status: dateRow.day_type === 'Working' && ['Personal leave', 'Emergency leave', 'Paternity leave'].includes(existing?.day_status) ? existing.day_status : 'Working',
-      task: existing ? (existing.task || '') : dateRow.task,
-      hours: existing?.hours ?? 0
-    };
-    merged.work_mode = effectiveMode(merged);
-    return merged;
-  });
+  previousCycleRows = previousDates.map(row => mergeRow(row, saved.get(row.work_date)));
+  currentRows = dates.map(row => mergeRow(row, saved.get(row.work_date)));
   loadedMonth = monthKey();
   renderRows();
 }
@@ -425,13 +452,17 @@ function updateKPIs() {
   }).join(', ') || 'No holidays';
   $('working-days').textContent = `${workingDays} / ${totalDays}`;
   $('leave-count').textContent = String(leaveDays);
-  // WFO KPI: required = 12 minus leave days minus holidays (never below 0);
-  // actual = days marked WFO (weekends, holidays and leave days are always NA).
-  const wfoRequired = Math.max(0, WFO_REQUIRED_DAYS - leaveDays - holidays.length);
-  const wfoActual = currentRows.filter(row => effectiveMode(row) === 'WFO').length;
-  if ($('wfo-days')) {
+  // WFO KPI follows the HR cycle (26th to 25th): required = 12 minus leave days minus
+  // weekday holidays in the cycle (never below 0); actual = days marked WFO in the cycle.
+  const cycle = cycleRows();
+  const cycleLeave = cycle.filter(isLeaveRow).length;
+  const cycleHolidays = cycle.filter(row => row.day_type === 'Holiday').length;
+  const wfoRequired = Math.max(0, WFO_REQUIRED_DAYS - cycleLeave - cycleHolidays);
+  const wfoActual = cycle.filter(row => effectiveMode(row) === 'WFO').length;
+  if ($('wfo-days') && cycle.length) {
+    const shortDate = value => new Date(`${value}T12:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
     $('wfo-days').textContent = `${wfoActual} / ${wfoRequired}`;
-    $('wfo-note').textContent = `Required: ${WFO_REQUIRED_DAYS} − ${leaveDays} leave − ${holidays.length} holiday`;
+    $('wfo-note').textContent = `${shortDate(cycle[0].work_date)} – ${shortDate(cycle[cycle.length - 1].work_date)}: ${WFO_REQUIRED_DAYS} − ${cycleLeave} leave − ${cycleHolidays} holiday`;
   }
   const leaveCategories = ['Personal leave', 'Emergency leave', 'Paternity leave'];
   $('leave-types').textContent = leaveCategories.map(type => {
@@ -733,6 +764,141 @@ async function removeUser(userId, userLabel) {
   await loadUsers();
 }
 
+
+async function loadHolidays() {
+  const { data, error } = await supabaseClient.from('holidays').select('holiday_date,name').order('holiday_date');
+  if (error) return error;
+  for (const date of Object.keys(HOLIDAYS)) delete HOLIDAYS[date];
+  for (const row of data || []) HOLIDAYS[row.holiday_date] = row.name;
+  return null;
+}
+function selectedHolidayYear() {
+  const year = Number($('holiday-year').value);
+  return Number.isInteger(year) && year >= 2000 && year <= 2100 ? year : null;
+}
+function holidaysForYear(year) {
+  return Object.keys(HOLIDAYS).filter(date => date.startsWith(`${year}-`)).sort()
+    .map(date => ({ holiday_date: date, name: HOLIDAYS[date] }));
+}
+function renderHolidayList() {
+  const body = $('holiday-list');
+  if (!body) return;
+  body.replaceChildren();
+  const rows = holidaysForYear(selectedHolidayYear());
+  for (const row of rows) {
+    const date = new Date(`${row.holiday_date}T12:00:00`);
+    const tr = document.createElement('tr');
+    for (const value of [date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), date.toLocaleDateString('en-IN', { weekday: 'short' }), row.name]) {
+      const td = document.createElement('td');
+      td.textContent = value;
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 3;
+    td.textContent = 'No holidays saved for this year.';
+    tr.append(td);
+    body.append(tr);
+  }
+}
+// The template is pre-filled with the year's saved holidays so it can be edited and re-imported.
+async function downloadHolidayTemplate() {
+  const year = selectedHolidayYear();
+  if (!year) { say('holiday-message', 'Enter a year between 2000 and 2100.'); return; }
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Holidays');
+  sheet.columns = [{ header: 'Date', key: 'date', width: 18 }, { header: 'Holiday Name', key: 'name', width: 50 }];
+  sheet.getRow(1).eachCell(cell => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF102B50' } };
+  });
+  sheet.getColumn(1).numFmt = 'dd-mmm-yyyy';
+  // Midnight UTC keeps the calendar date unchanged inside Excel in every time zone.
+  for (const row of holidaysForYear(year)) sheet.addRow({ date: new Date(`${row.holiday_date}T00:00:00Z`), name: row.name });
+  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+  const help = workbook.addWorksheet('Instructions');
+  help.getColumn(1).width = 90;
+  help.addRows([
+    [`Holiday list for ${year}`],
+    ['Fill the Holidays sheet: one holiday per row. Keep the header row.'],
+    [`Date: DD-MM-YYYY, for example 26-01-${year}. All dates must be in ${year}.`],
+    ['Holiday Name: up to 100 characters.'],
+    ['Importing REPLACES all saved holidays for this year with the rows in the file.']
+  ]);
+  await downloadWorkbook(workbook, `Holidays_${year}.xlsx`);
+}
+// Accepts Excel date cells, DD-MM-YYYY, DD/MM/YYYY, DD-Mon-YYYY and YYYY-MM-DD text.
+function parseHolidayDate(value) {
+  if (value && typeof value === 'object' && 'result' in value) value = value.result;
+  if (Object.prototype.toString.call(value) === '[object Date]') return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  const text = String(value ?? '').trim();
+  let year, month, day, match;
+  if ((match = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) [, year, month, day] = match;
+  else if ((match = text.match(/^(\d{1,2})[-\/ ](\d{1,2}|[A-Za-z]{3,9})[-\/ ](\d{4})$/))) {
+    [, day, month, year] = match;
+    if (/[A-Za-z]/.test(month)) month = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(month.slice(0, 3).toLowerCase()) + 1;
+  } else return null;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  if (date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) return null;
+  return date.toISOString().slice(0, 10);
+}
+function readHolidaySheet(workbook, year) {
+  const sheet = workbook.getWorksheet('Holidays');
+  const header = column => String(sheet?.getRow(1).getCell(column).text || '').trim().toLowerCase();
+  if (header(1) !== 'date' || header(2) !== 'holiday name') {
+    return { rows: [], errors: ['Use the downloaded template (sheet "Holidays" with columns Date and Holiday Name).'] };
+  }
+  const rows = [], errors = [], seen = new Set();
+  sheet.eachRow((excelRow, number) => {
+    if (number === 1) return;
+    const value = excelRow.getCell(1).value;
+    const name = String(excelRow.getCell(2).text || '').trim();
+    if ((value == null || value === '') && !name) return;
+    const date = parseHolidayDate(value);
+    if (!date) errors.push(`Row ${number}: invalid or missing date.`);
+    else if (!date.startsWith(`${year}-`)) errors.push(`Row ${number}: date is not in ${year}.`);
+    else if (seen.has(date)) errors.push(`Row ${number}: duplicate date.`);
+    else if (!name || name.length > 100) errors.push(`Row ${number}: holiday name must be 1–100 characters.`);
+    else { seen.add(date); rows.push({ holiday_date: date, name }); }
+  });
+  if (!rows.length && !errors.length) errors.push('The file has no holidays.');
+  return { rows, errors };
+}
+async function importHolidays(event) {
+  event.preventDefault();
+  if (currentRole !== 'admin') return;
+  const year = selectedHolidayYear();
+  const file = $('holiday-file').files[0];
+  if (!year || !file) { say('holiday-message', 'Choose a year and the filled template file.'); return; }
+  say('holiday-message', 'Reading file…');
+  let parsed;
+  try {
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await file.arrayBuffer());
+    parsed = readHolidaySheet(workbook, year);
+  } catch (error) {
+    say('holiday-message', 'Could not read the file. Upload the .xlsx template.');
+    return;
+  }
+  if (parsed.errors.length) {
+    const more = parsed.errors.length > 5 ? ` (+${parsed.errors.length - 5} more)` : '';
+    say('holiday-message', `Nothing imported. ${parsed.errors.slice(0, 5).join(' ')}${more}`);
+    return;
+  }
+  if (!confirm(`Replace the ${holidaysForYear(year).length} saved holiday(s) for ${year} with ${parsed.rows.length} from this file?`)) {
+    say('holiday-message', 'Import cancelled.');
+    return;
+  }
+  const { error } = await supabaseClient.rpc('replace_holidays', { p_year: year, p_holidays: parsed.rows });
+  if (error) { say('holiday-message', `Import failed: ${error.message}`); return; }
+  const loadError = await loadHolidays();
+  renderHolidayList();
+  $('holiday-file').value = '';
+  say('holiday-message', loadError ? 'Imported. Refresh the page to see the list.' : `Imported ${parsed.rows.length} holiday(s) for ${year}.`);
+}
 
 function renderView() {
   if (!$('view-mode')) return;

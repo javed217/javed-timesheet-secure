@@ -71,12 +71,13 @@ GitHub Pages will redeploy automatically after the commit.
 - Each signed-in account loads only its own timesheet, including administrators; administrators can still use the read-only selected-user timesheet viewer.
 - Existing invitation, role management, activation/deactivation, and admin export functions remain in the admin page. Admins can permanently remove dormant accounts; removal also deletes that account’s timesheet data.
 
-## Calendar holidays currently configured
-- 08-Nov-2026 — Diwali Laxmi Pujan (Sunday; therefore shown as Weekend).
-- 10-Nov-2026 — Diwali-Balipratipada.
-- 24-Nov-2026 — Prakash Gurpurab Sri Guru Nanak Dev.
-- 25-Dec-2026 — Christmas.
+## Holidays
+Admins manage holidays in Admin Settings → Holidays: pick a year, download the template, fill it in and upload it. The upload replaces that year's holidays.
 
+One-time setup: run `supabase/migrations/202612260001_holidays.sql` in the Supabase SQL Editor before publishing the updated website. It creates the table and loads the four 2026 holidays. No Edge Function changes are needed.
+
+## WFO days
+The WFO KPI follows the HR cycle: selecting a month counts the 26th of the previous month to the 25th of that month. Other KPIs and Excel exports use the calendar month.
 
 ## Password recovery and full-name display (November 2026 update)
 
